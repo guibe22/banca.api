@@ -1,0 +1,1156 @@
+// Prisma 7 + PostgreSQL (@prisma/adapter-pg)
+// La URL de conexión y migraciones viven en prisma.config.ts (convención Prisma 7 / SUITE-PRESTAMOS).
+
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum AccountType {
+  PERSONAL
+  BUSINESS
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentProvider {
+  REVENUE_CAT
+  MANUAL
+}
+
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum DeviceStatus {
+  ACTIVE
+  REVOKED
+  BLOCKED
+}
+
+enum NotificationCategory {
+  RESULT_PUBLISHED
+  TICKET_WINNER
+  SUBSCRIPTION
+  DEVICE_ALERT
+  RISK_ALERT
+  CASH_CLOSE
+  SYSTEM
+}
+
+enum CreditPrizeOffsetPolicy {
+  PAY_CASH
+  OFFSET_DEBT_FIRST
+  ASK_CASHIER
+}
+
+enum PaleRepeatedRule {
+  BEST_TIER
+  SUM_ALL_PAIRS
+}
+
+enum BetType {
+  QUINIELA
+  PALE
+  TRIPLETA
+  SUPER_PALE
+}
+
+enum BetLimitScope {
+  GLOBAL_DRAW
+  BET_TYPE_DEFAULT
+  NUMBER_CAP
+  NUMBER_BLOCK
+}
+
+enum CapitalMovementType {
+  INITIAL_CAPITAL
+  INJECTION
+  WITHDRAWAL
+  TICKET_SALE
+  TICKET_VOID
+  PRIZE_PAYOUT
+  CREDIT_PAYMENT
+  COMMISSION
+  ADJUSTMENT
+}
+
+enum MovementDirection {
+  CREDIT
+  DEBIT
+}
+
+enum CapitalReferenceType {
+  TICKET
+  CUSTOMER_PAYMENT
+  DAILY_CASH_CLOSE
+  MANUAL
+}
+
+enum CashCloseStatus {
+  OPEN
+  CLOSED
+  REOPENED
+}
+
+enum DrawResultStatus {
+  PENDING
+  PUBLISHED
+  VERIFIED
+  CORRECTED
+}
+
+enum TicketStatus {
+  PENDING
+  PARTIAL
+  WINNER
+  LOSER
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentType {
+  CASH
+  CREDIT
+}
+
+enum TicketItemStatus {
+  PENDING
+  WON
+  LOST
+  VOID
+}
+
+enum MatchedTier {
+  Q_1ST
+  Q_2ND
+  Q_3RD
+  Q_MULTI
+  P_12
+  P_13
+  P_23
+  T_3OF3
+  T_2OF3
+  SP_1ST
+}
+
+enum CustomerSource {
+  MANUAL
+  CONTACTS_IMPORT
+}
+
+enum CustomerPaymentMethod {
+  CASH
+  TRANSFER
+  PRIZE_OFFSET
+  OTHER
+}
+
+// =============================================================================
+// 1. SAAS, MULTI-TENANCY, AUTH, DEVICE BINDING & PLATAFORMA
+// =============================================================================
+
+model Account {
+  id        String      @id @default(uuid())
+  name      String
+  type      AccountType @default(BUSINESS)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  organizations Organization[]
+
+  @@index([updatedAt])
+  @@map("accounts")
+}
+
+model Organization {
+  id        String  @id @default(uuid())
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id])
+
+  name    String
+  taxId   String? // RNC / Cédula
+  address String?
+  phone   String?
+  logoUrl String?
+
+  /// Preferencias editables por el OWNER/ADMIN de la organización (wizard, pie de recibo, WhatsApp, etc.).
+  settings Json?
+
+  /// Feature flags controlados únicamente por SUPER_ADMIN (nunca sobreescribibles desde settings).
+  allowCustomBranding Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  bancas           Banca[]
+  users            User[]
+  devices          UserDevice[]
+  subscription     Subscription?
+  customers        Customer[]
+  customerPayments CustomerPayment[]
+  tickets          Ticket[]
+  capitalMovements CapitalMovement[]
+  dailyCashCloses  DailyCashClose[]
+  auditLogs        AuditLog[]
+  notifications    Notification[]
+
+  @@index([accountId])
+  @@index([updatedAt])
+  @@map("organizations")
+}
+
+model Role {
+  id                 String   @id @default(uuid())
+  code               String   @unique // SUPER_ADMIN, OWNER, ADMIN, MANAGER, SELLER
+  name               String
+  description        String?
+  defaultPermissions String[] @default([])
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  users User[]
+
+  @@map("roles")
+}
+
+model User {
+  id             String        @id @default(uuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  defaultBancaId String?
+  defaultBanca   Banca?  @relation("UserDefaultBanca", fields: [defaultBancaId], references: [id], onDelete: SetNull)
+
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  fullName     String
+  email        String  @unique
+  phone        String?
+  /// Nulo mientras una invitación no ha sido aceptada por el colaborador.
+  passwordHash String?
+  pinHash      String?
+
+  /// Permisos granulares en formato "module:action" (ej. "tickets:create", "tickets:pay", "devices:manage").
+  permissions String[] @default([])
+
+  /// Se incrementa al cambiar contraseña, rol/permisos, desactivar usuario o revocar sesiones.
+  tokenVersion Int     @default(0)
+  isActive     Boolean @default(true)
+
+  invitationToken      String?   @unique
+  invitationExpiresAt  DateTime?
+  invitationAcceptedAt DateTime?
+  lastLoginAt          DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  bancaAssignments         UserBanca[]
+  devices                  UserDevice[]      @relation("DeviceOwner")
+  revokedDevices           UserDevice[]      @relation("DeviceRevokedBy")
+  soldTickets              Ticket[]          @relation("TicketSeller")
+  paidTickets              Ticket[]          @relation("TicketPaidBy")
+  cancelledTickets         Ticket[]          @relation("TicketCancelledBy")
+  capitalMovements         CapitalMovement[] @relation("CapitalMovementCreator")
+  closedCashDays           DailyCashClose[]  @relation("DailyCashCloseClosedBy")
+  receivedCustomerPayments CustomerPayment[] @relation("CustomerPaymentReceiver")
+  overriddenResults        DrawResult[]      @relation("DrawResultManualOverrideBy")
+  drawResultAudits         DrawResultAudit[] @relation("DrawResultAuditChangedBy")
+  auditLogs                AuditLog[]
+  notifications            Notification[]
+
+  @@index([organizationId])
+  @@index([roleId])
+  @@index([defaultBancaId])
+  @@index([organizationId, isActive])
+  @@index([updatedAt])
+  @@map("users")
+}
+
+/// Asignación M:N opcional de vendedores/encargados a múltiples sucursales dentro de la misma organización.
+model UserBanca {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bancaId   String
+  banca     Banca     @relation(fields: [bancaId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  @@unique([userId, bancaId])
+  @@index([bancaId])
+  @@map("user_bancas")
+}
+
+/// Vinculación estricta de dispositivos por organización y plan SaaS.
+/// Un dispositivo físico (deviceId) ocupa exactamente 1 cupo activo dentro de la organización.
+model UserDevice {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("DeviceOwner", fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Identificador estable hardware/instalación (Android ID / iOS IDFV + fallback en SecureStore).
+  deviceId   String
+  deviceName String?
+  platform   DevicePlatform
+  model      String?
+  osVersion  String?
+  appVersion String?
+
+  status DeviceStatus @default(ACTIVE)
+
+  pushToken          String?
+  pushTokenUpdatedAt DateTime?
+  lastIp             String?
+  lastSeenAt         DateTime  @default(now())
+  boundAt            DateTime  @default(now())
+
+  revokedAt       DateTime?
+  revokedByUserId String?
+  revokedByUser   User?     @relation("DeviceRevokedBy", fields: [revokedByUserId], references: [id], onDelete: SetNull)
+  revokedReason   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, deviceId])
+  @@index([organizationId, status])
+  @@index([userId, status])
+  @@index([revokedByUserId])
+  @@index([pushToken])
+  @@index([lastSeenAt])
+  @@map("user_devices")
+}
+
+model Plan {
+  id          String  @id @default(uuid())
+  code        String  @unique // BASIC, DUO, MULTI, ENTERPRISE
+  name        String
+  description String?
+
+  monthlyPrice Decimal @db.Decimal(10, 2)
+  currency     String  @default("USD")
+
+  /// Límites duros de primera clase usados en validaciones críticas (Device Binding, sucursales, equipo).
+  maxDevices Int @default(1)
+  maxBancas  Int @default(1)
+  maxUsers   Int @default(2)
+
+  /// Límites/features extensibles data-driven (ej. maxCustomers, maxDailyTickets, allowCreditSales, allowWhatsAppShare).
+  limits Json
+
+  revenueCatEntitlementId String?
+  isDefault               Boolean @default(false)
+  isActive                Boolean @default(true)
+  sortOrder               Int     @default(0)
+  trialDays               Int     @default(14)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@index([isActive, sortOrder])
+  @@map("plans")
+}
+
+model Subscription {
+  id             String       @id @default(uuid())
+  organizationId String       @unique
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  planId String
+  plan   Plan   @relation(fields: [planId], references: [id])
+
+  provider PaymentProvider
+  status   SubscriptionStatus @default(TRIAL)
+
+  trialEndsAt        DateTime?
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelledAt        DateTime?
+  lastPaymentAt      DateTime?
+
+  /// Campos exclusivos para proveedor MANUAL (acuerdos empresariales / efectivo / transferencia).
+  reminderDays           Int?
+  reminderSentAt         DateTime?
+  graceDaysBeforeSuspend Int?
+
+  /// Override de límites acordados por organización (ej. { "maxDevices": 10, "maxBancas": 5, "maxUsers": 20 }).
+  /// Si existe una clave aquí, prevalece sobre Plan.maxDevices / Plan.maxBancas / Plan.maxUsers / Plan.limits.
+  customLimits Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  events SubscriptionEvent[]
+
+  @@index([planId])
+  @@index([status])
+  @@index([currentPeriodEnd])
+  @@map("subscriptions")
+}
+
+/// Auditoría + idempotencia de webhooks (RevenueCat / eventos manuales).
+model SubscriptionEvent {
+  id             String        @id @default(uuid())
+  subscriptionId String?
+  subscription   Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  provider        PaymentProvider
+  externalEventId String          @unique
+  eventType       String
+  payload         Json
+  processedAt     DateTime        @default(now())
+
+  @@index([subscriptionId])
+  @@index([processedAt])
+  @@map("subscription_events")
+}
+
+/// Singleton global de configuración de plataforma editable en caliente desde Admin.
+model SystemConfig {
+  id String @id @default("default")
+
+  subscriptionsEnforcementEnabled Boolean @default(false)
+  deviceBindingEnforcementEnabled Boolean @default(true)
+  minAppVersion                   String?
+  subscriptionGraceDays           Int     @default(7)
+  defaultTicketExpirationDays     Int     @default(90)
+
+  /// Si es true, el motor de resultados exige consenso de >= 2 fuentes antes de liquidar tickets automáticamente.
+  requireConsensusForAutoSettle Boolean @default(false)
+
+  supportPhone String?
+  supportEmail String?
+  upgradeUrl   String?
+
+  updatedAt DateTime @updatedAt
+
+  @@map("system_config")
+}
+
+/// Registro inmutable de auditoría de plataforma y operaciones críticas.
+model AuditLog {
+  id             String        @id @default(uuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  userId         String?
+  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  deviceId       String?
+  action         String // CREATE, UPDATE, DELETE, LOGIN, DEVICE_REVOKED, TICKET_CLAIMED, RESULT_OVERRIDE, etc.
+  entity         String
+  entityId       String?
+  previousValues Json?
+  newValues      Json?
+  metadata       Json?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// Null = notificación dirigida a toda la organización.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  category       NotificationCategory
+  title          String
+  body           String
+  data           Json?
+  readAt         DateTime?
+  sentAt         DateTime?
+  deliveryError  String?
+  idempotencyKey String?              @unique
+  createdAt      DateTime             @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+// =============================================================================
+// 2. BANCAS, TABLA DE PAGOS Y TOPES DE RIESGO
+// =============================================================================
+
+model Banca {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  code     String // Código corto de sucursal ej. "B01", "CENTRO"
+  name     String
+  address  String?
+  phone    String?
+  currency String  @default("DOP")
+  timezone String  @default("America/Santo_Domingo")
+
+  initialCapital Decimal @default(0) @db.Decimal(12, 2)
+  currentCapital Decimal @default(0) @db.Decimal(12, 2)
+  /// Porcentaje de comisión sobre ventas (0.00 a 100.00).
+  commissionRate Decimal @default(0) @db.Decimal(5, 2)
+
+  /// Si es false, claimTicket rechaza pagos con INSUFFICIENT_CAPITAL cuando currentCapital < payout.
+  allowNegativeCapital    Boolean                 @default(false)
+  creditPrizeOffsetPolicy CreditPrizeOffsetPolicy @default(ASK_CASHIER)
+  ticketExpirationDays    Int                     @default(90)
+  cancelWindowMinutes     Int                     @default(5)
+
+  receiptHeader String?
+  receiptFooter String?
+  limitsEnabled Boolean @default(true)
+  isActive      Boolean @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  defaultUsers     User[]            @relation("UserDefaultBanca")
+  userAssignments  UserBanca[]
+  payoutConfigs    PayoutConfig[]
+  betLimitConfigs  BetLimitConfig[]
+  tickets          Ticket[]
+  ticketItems      TicketItem[]
+  capitalMovements CapitalMovement[]
+  dailyCashCloses  DailyCashClose[]
+  customers        Customer[]
+  customerPayments CustomerPayment[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, isActive])
+  @@index([updatedAt])
+  @@map("bancas")
+}
+
+/// Tabla de multiplicadores configurable por banca, con override opcional por consorcio o sorteo específico.
+/// `scopeKey` elimina ambigüedad de NULLs en UNIQUE de PostgreSQL:
+///   - Base de banca:      "DEFAULT"        (companyId = null, drawId = null)
+///   - Override consorcio: "COMPANY:<uuid>" (companyId = uuid, drawId = null)
+///   - Override sorteo:    "DRAW:<uuid>"    (companyId = null, drawId = uuid)
+model PayoutConfig {
+  id      String @id @default(uuid())
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id], onDelete: Cascade)
+
+  scopeKey  String          @default("DEFAULT")
+  companyId String?
+  company   LotteryCompany? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  drawId    String?
+  draw      LotteryDraw?    @relation(fields: [drawId], references: [id], onDelete: Cascade)
+
+  // Quiniela (por cada RD$1 apostado)
+  quinielaFirstMultiplier  Decimal @default(60.00) @db.Decimal(10, 2)
+  quinielaSecondMultiplier Decimal @default(8.00) @db.Decimal(10, 2)
+  quinielaThirdMultiplier  Decimal @default(4.00) @db.Decimal(10, 2)
+
+  // Palé
+  paleFirstSecondMultiplier Decimal @default(1000.00) @db.Decimal(10, 2)
+  paleFirstThirdMultiplier  Decimal @default(1000.00) @db.Decimal(10, 2)
+  paleSecondThirdMultiplier Decimal @default(100.00) @db.Decimal(10, 2)
+
+  // Tripleta (0.00 en tripletaTwoOfThreeMultiplier desactiva pago de 2 de 3)
+  tripletaThreeOfThreeMultiplier Decimal @default(20000.00) @db.Decimal(10, 2)
+  tripletaTwoOfThreeMultiplier   Decimal @default(100.00) @db.Decimal(10, 2)
+
+  // Super Palé (cruce de 1ra entre dos sorteos)
+  superPaleMultiplier Decimal @default(1500.00) @db.Decimal(10, 2)
+
+  /// Regla RD explícita: si un número sale en 1ra y 2da, sumar ambos multiplicadores (60x + 8x = 68x).
+  quinielaStackRepeatedPositions Boolean          @default(true)
+  paleRepeatedResultRule         PaleRepeatedRule @default(BEST_TIER)
+
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  @@unique([bancaId, scopeKey])
+  @@index([bancaId, isActive])
+  @@index([companyId])
+  @@index([drawId])
+  @@index([updatedAt])
+  @@map("payout_configs")
+}
+
+/// Topes de riesgo: exposición global por sorteo, tope por modalidad, tope por número específico y bloqueo de números calientes.
+model BetLimitConfig {
+  id      String @id @default(uuid())
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id], onDelete: Cascade)
+
+  /// Null = aplica a todos los sorteos de la banca.
+  drawId String?
+  draw   LotteryDraw? @relation(fields: [drawId], references: [id], onDelete: Cascade)
+
+  /// Null cuando scope = GLOBAL_DRAW.
+  betType BetType?
+  scope   BetLimitScope
+
+  /// Clave canónica de número(s): "00", "12" (Quiniela); "05-12" ordenado (Palé); "05-12-89" ordenado (Tripleta).
+  targetNumber String?
+
+  maxBetPerTicket          Decimal? @db.Decimal(12, 2)
+  maxTotalBetPerDraw       Decimal? @db.Decimal(12, 2)
+  maxPayoutExposurePerDraw Decimal? @db.Decimal(12, 2)
+  isBlocked                Boolean  @default(false)
+
+  /// Fecha específica del bloqueo/tope temporal; null = regla permanente.
+  effectiveDate DateTime? @db.Date
+  notes         String?
+  isActive      Boolean   @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  @@index([bancaId, isActive])
+  @@index([drawId])
+  @@index([bancaId, drawId, betType, targetNumber])
+  @@index([bancaId, scope, isBlocked])
+  @@index([effectiveDate])
+  @@index([updatedAt])
+  @@map("bet_limit_configs")
+}
+
+// =============================================================================
+// 3. CAPITAL Y CUADRE DE CAJA DIARIO
+// =============================================================================
+
+/// Libro mayor inmutable (append-only) de todos los movimientos de capital por banca.
+model CapitalMovement {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id], onDelete: Cascade)
+
+  type      CapitalMovementType
+  direction MovementDirection
+
+  /// Magnitud siempre >= 0.
+  amount Decimal @db.Decimal(12, 2)
+  /// Variación con signo (+ aumenta capital, - reduce capital) para auditoría SUM(signedDelta).
+  signedDelta   Decimal @db.Decimal(12, 2)
+  balanceBefore Decimal @db.Decimal(12, 2)
+  balanceAfter  Decimal @db.Decimal(12, 2)
+
+  /// Referencia polimórfica al origen (ticket, abono de fiado, cierre diario o movimiento manual).
+  referenceType CapitalReferenceType?
+  referenceId   String?
+
+  /// Previene doble asiento en reintentos/concurrencia (ej. "PRIZE_PAYOUT:<ticketId>", "TICKET_SALE:<ticketId>").
+  idempotencyKey String? @unique
+
+  /// Fecha operativa en America/Santo_Domingo para agregación de cierre diario.
+  businessDate     DateTime        @db.Date
+  dailyCashCloseId String?
+  dailyCashClose   DailyCashClose? @relation(fields: [dailyCashCloseId], references: [id], onDelete: SetNull)
+
+  description     String?
+  createdByUserId String?
+  createdByUser   User?    @relation("CapitalMovementCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([bancaId, businessDate])
+  @@index([bancaId, type, businessDate])
+  @@index([referenceType, referenceId])
+  @@index([dailyCashCloseId])
+  @@index([createdByUserId])
+  @@map("capital_movements")
+}
+
+/// Cierre / cuadre de caja diario por banca y fecha con totales financieros congelados.
+model DailyCashClose {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id], onDelete: Cascade)
+
+  closeDate DateTime        @db.Date
+  status    CashCloseStatus @default(OPEN)
+
+  openingCapital          Decimal  @db.Decimal(12, 2)
+  cashSalesTotal          Decimal  @default(0) @db.Decimal(12, 2)
+  creditSalesTotal        Decimal  @default(0) @db.Decimal(12, 2)
+  totalSales              Decimal  @default(0) @db.Decimal(12, 2)
+  creditPaymentsCollected Decimal  @default(0) @db.Decimal(12, 2)
+  voidedTicketsTotal      Decimal  @default(0) @db.Decimal(12, 2)
+  prizesPaidTotal         Decimal  @default(0) @db.Decimal(12, 2)
+  commissionsTotal        Decimal  @default(0) @db.Decimal(12, 2)
+  injectionsTotal         Decimal  @default(0) @db.Decimal(12, 2)
+  withdrawalsTotal        Decimal  @default(0) @db.Decimal(12, 2)
+  adjustmentsNetTotal     Decimal  @default(0) @db.Decimal(12, 2)
+  netProfit               Decimal  @default(0) @db.Decimal(12, 2)
+  expectedClosingCapital  Decimal  @db.Decimal(12, 2)
+  countedCashAmount       Decimal? @db.Decimal(12, 2)
+  cashVariance            Decimal? @db.Decimal(12, 2)
+  closingCapital          Decimal  @db.Decimal(12, 2)
+  ticketsCount            Int      @default(0)
+  winningTicketsPaidCount Int      @default(0)
+
+  notes          String?
+  closedByUserId String?
+  closedByUser   User?     @relation("DailyCashCloseClosedBy", fields: [closedByUserId], references: [id], onDelete: SetNull)
+  closedAt       DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  capitalMovements CapitalMovement[]
+
+  @@unique([bancaId, closeDate])
+  @@index([organizationId, closeDate])
+  @@index([bancaId, status])
+  @@index([closedByUserId])
+  @@index([updatedAt])
+  @@map("daily_cash_closes")
+}
+
+// =============================================================================
+// 4. LOTERÍAS, SORTEOS Y RESULTADOS EN TIEMPO REAL
+// =============================================================================
+
+model LotteryCompany {
+  id          String   @id @default(uuid())
+  slug        String   @unique // nacional, leidsa, loto-real, loteka, lotedom, la-primera, la-suerte-dominicana, anguilla, king-lottery, florida, new-york, new-jersey, georgia
+  aliases     String[] @default([]) // ej. ["loteria-nacional"], ["anguila"], ["loteria-real"]
+  name        String
+  shortName   String
+  country     String   @default("DO")
+  logoKey     String? // Clave de logo local empaquetado en la app móvil
+  logoUrl     String?
+  externalIds Json? // ej. { "conectateId": 13, "loteriasDominicanasSlug": "loteria-nacional" }
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  draws         LotteryDraw[]
+  payoutConfigs PayoutConfig[]
+
+  @@index([isActive, sortOrder])
+  @@map("lottery_companies")
+}
+
+model LotteryDraw {
+  id        String         @id @default(uuid())
+  companyId String
+  company   LotteryCompany @relation(fields: [companyId], references: [id])
+
+  /// Slug canónico único ej. "nacional/gana-mas", "nacional/quiniela", "americanas/new-york-medio-dia".
+  slug      String   @unique
+  aliases   String[] @default([])
+  name      String
+  shortName String
+
+  /// Hora de sorteo estándar en America/Santo_Domingo ("HH:mm", ej. "14:30", "21:00").
+  drawTime       String
+  /// Hora especial de domingo en RD cuando aplica (ej. Nacional "18:00", Leidsa "15:55").
+  sundayDrawTime String?
+
+  /// Zona horaria origen para cálculo exacto de DST (ej. "America/New_York" en loterías US).
+  sourceTimezone String  @default("America/Santo_Domingo")
+  /// Hora local del sorteo en `sourceTimezone` ("HH:mm") para derivar dinámicamente la hora AST sin bug de 1h en invierno.
+  sourceDrawTime String?
+
+  /// Días activos en estándar ISO-8601: 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb, 7=Dom.
+  daysOfWeek Int[] @default([1, 2, 3, 4, 5, 6, 7])
+
+  cutoffMinutesBeforeDraw Int     @default(10)
+  expectedBallCount       Int     @default(3)
+  /// Siempre 0 para loterías de bolos 00-99 (evita el bug legado que rechazaba "00").
+  ballMin                 Int     @default(0)
+  ballMax                 Int     @default(99)
+  hasCentena              Boolean @default(false)
+
+  supportsQuiniela  Boolean @default(true)
+  supportsPale      Boolean @default(true)
+  supportsTripleta  Boolean @default(true)
+  supportsSuperPale Boolean @default(false)
+
+  /// Metadatos de scrapers/APIs por proveedor (conectateGameId, loteriasDominicanasPath, lotteryUsaUrl, nyGovField).
+  sourceConfig Json?
+
+  sortOrder Int     @default(0)
+  isActive  Boolean @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  results              DrawResult[]
+  payoutConfigs        PayoutConfig[]
+  betLimitConfigs      BetLimitConfig[]
+  primaryTicketItems   TicketItem[]     @relation("TicketItemPrimaryDraw")
+  secondaryTicketItems TicketItem[]     @relation("TicketItemSecondaryDraw")
+
+  @@index([companyId, isActive])
+  @@index([isActive, sortOrder])
+  @@index([updatedAt])
+  @@map("lottery_draws")
+}
+
+model DrawResult {
+  id     String      @id @default(uuid())
+  drawId String
+  draw   LotteryDraw @relation(fields: [drawId], references: [id])
+
+  /// Fecha calendario del sorteo en America/Santo_Domingo (YYYY-MM-DD).
+  drawDate DateTime @db.Date
+
+  /// Premios almacenados como String zero-padded de 2 dígitos ("00"-"99") para preservar "00" y "01"-"09".
+  firstPrize   String   @db.VarChar(3)
+  secondPrize  String?  @db.VarChar(3)
+  thirdPrize   String?  @db.VarChar(3)
+  extraNumbers String[] @default([])
+  /// Dígito de centena ("0"-"9") para sorteos US (Pick 3 / Numbers), validado cruzadamente contra firstPrize.
+  centena      String?  @db.VarChar(1)
+
+  status DrawResultStatus @default(PENDING)
+
+  /// Evidencia multi-fuente: [{ provider, numbers, centena, fetchedAt, rawHash }].
+  sources        Json   @default("[]")
+  consensusCount Int    @default(0)
+  /// SHA-256 del resultado normalizado para detectar rectificaciones oficiales al instante.
+  checksum       String
+
+  manualOverrideByUserId String?
+  manualOverrideBy       User?   @relation("DrawResultManualOverrideBy", fields: [manualOverrideByUserId], references: [id], onDelete: SetNull)
+  manualOverrideReason   String?
+
+  publishedAt DateTime?
+  verifiedAt  DateTime?
+  settledAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  audits               DrawResultAudit[]
+  primaryTicketItems   TicketItem[]      @relation("TicketItemPrimaryResult")
+  secondaryTicketItems TicketItem[]      @relation("TicketItemSecondaryResult")
+
+  @@unique([drawId, drawDate])
+  @@index([drawDate, status])
+  @@index([drawId, status])
+  @@index([status, settledAt])
+  @@index([manualOverrideByUserId])
+  @@index([updatedAt])
+  @@map("draw_results")
+}
+
+/// Historial inmutable de publicaciones y rectificaciones de resultados oficiales o manuales.
+model DrawResultAudit {
+  id           String     @id @default(uuid())
+  drawResultId String
+  drawResult   DrawResult @relation(fields: [drawResultId], references: [id], onDelete: Cascade)
+
+  previousFirstPrize   String?           @db.VarChar(3)
+  previousSecondPrize  String?           @db.VarChar(3)
+  previousThirdPrize   String?           @db.VarChar(3)
+  previousExtraNumbers String[]          @default([])
+  previousCentena      String?           @db.VarChar(1)
+  previousStatus       DrawResultStatus?
+  previousChecksum     String?
+
+  newFirstPrize   String           @db.VarChar(3)
+  newSecondPrize  String?          @db.VarChar(3)
+  newThirdPrize   String?          @db.VarChar(3)
+  newExtraNumbers String[]         @default([])
+  newCentena      String?          @db.VarChar(1)
+  newStatus       DrawResultStatus
+  newChecksum     String
+
+  changeSource             String // CONECTATE, LOTERIAS_DOMINICANAS, DATA_NY_GOV, MANUAL_ADMIN
+  reason                   String?
+  /// Contador de tickets ya pagados impactados por una rectificación (dispara alerta crítica de auditoría).
+  affectedPaidTicketsCount Int     @default(0)
+
+  changedByUserId String?
+  changedByUser   User?    @relation("DrawResultAuditChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+
+  @@index([drawResultId, createdAt])
+  @@index([changedByUserId])
+  @@map("draw_result_audits")
+}
+
+// =============================================================================
+// 5. TICKETS Y JUGADAS
+// =============================================================================
+
+model Ticket {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id])
+
+  sellerId String
+  seller   User   @relation("TicketSeller", fields: [sellerId], references: [id])
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  /// Dispositivo desde el cual se emitió el ticket (auditoría de ventas offline/online).
+  deviceId String?
+
+  /// Código alfanumérico corto legible (ej. "BNK-7X4K-9M2P", sin caracteres ambiguos 0/O/1/I/L).
+  ticketCode   String @unique
+  /// Valor para código de barras Code128.
+  barcodeValue String @unique
+  /// Payload firmado del QR (ej. "v1|<ticketCode>|<totalCents>|<epochSec>|<hmac16>").
+  qrPayload    String
+  qrSignature  String
+
+  status      TicketStatus @default(PENDING)
+  paymentType PaymentType  @default(CASH)
+  currency    String       @default("DOP")
+
+  totalAmount        Decimal @db.Decimal(12, 2)
+  commissionAmount   Decimal @default(0) @db.Decimal(12, 2)
+  totalWonAmount     Decimal @default(0) @db.Decimal(12, 2)
+  paidAmount         Decimal @default(0) @db.Decimal(12, 2)
+  /// Monto del premio aplicado automáticamente a reducir la deuda fiada del cliente (si aplica).
+  creditOffsetAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  paidAt       DateTime?
+  paidByUserId String?
+  paidByUser   User?     @relation("TicketPaidBy", fields: [paidByUserId], references: [id], onDelete: SetNull)
+
+  cancelledAt       DateTime?
+  cancelledByUserId String?
+  cancelledByUser   User?     @relation("TicketCancelledBy", fields: [cancelledByUserId], references: [id], onDelete: SetNull)
+  cancelledReason   String?
+
+  expiresAt DateTime?
+
+  /// UUIDv4 generado por la app móvil para idempotencia estricta offline-first.
+  clientLocalId   String
+  /// Timestamp local del dispositivo al vender offline (validado contra cierre de sorteo en sync).
+  clientCreatedAt DateTime?
+
+  printedAt  DateTime?
+  printCount Int       @default(0)
+  notes      String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  items            TicketItem[]
+  customerPayments CustomerPayment[]
+
+  @@unique([organizationId, clientLocalId])
+  @@index([organizationId, createdAt])
+  @@index([bancaId, status, createdAt])
+  @@index([bancaId, paymentType, createdAt])
+  @@index([sellerId, createdAt])
+  @@index([customerId, createdAt])
+  @@index([paidByUserId])
+  @@index([cancelledByUserId])
+  @@index([status, expiresAt])
+  @@index([updatedAt])
+  @@map("tickets")
+}
+
+/// Una fila por jugada × sorteo (un ticket multi-lotería genera N TicketItem).
+model TicketItem {
+  id       String @id @default(uuid())
+  ticketId String
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  /// Desnormalizado desde Ticket.bancaId para consultas O(1) de exposición y topes por sorteo sin JOIN.
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id])
+
+  drawId          String
+  draw            LotteryDraw  @relation("TicketItemPrimaryDraw", fields: [drawId], references: [id])
+  /// Segundo sorteo únicamente cuando betType = SUPER_PALE (cruce de 1ra entre 2 sorteos).
+  secondaryDrawId String?
+  secondaryDraw   LotteryDraw? @relation("TicketItemSecondaryDraw", fields: [secondaryDrawId], references: [id], onDelete: SetNull)
+
+  drawDate DateTime @db.Date
+  betType  BetType
+
+  /// Números apostados como Strings de 2 dígitos preservando "00" (ej. ["00"], ["05","12"], ["00","12","89"]).
+  numbers String[]
+  /// Clave canónica ordenada para agregación de límites/riesgo (ej. "05-12", "00-12-89").
+  normalizedKey String
+
+  betAmount          Decimal @db.Decimal(12, 2)
+  potentialMaxPayout Decimal @db.Decimal(12, 2)
+  /// Copia congelada de los multiplicadores vigentes al emitir el ticket (protege contra cambios posteriores).
+  payoutSnapshot     Json?
+
+  status            TicketItemStatus @default(PENDING)
+  matchedTier       MatchedTier?
+  /// Detalle de aciertos múltiples (ej. Quiniela que pegó 1ra y 2da simultáneamente).
+  matchDetails      Json?
+  appliedMultiplier Decimal          @default(0) @db.Decimal(10, 2)
+  wonAmount         Decimal          @default(0) @db.Decimal(12, 2)
+
+  resultId          String?
+  result            DrawResult? @relation("TicketItemPrimaryResult", fields: [resultId], references: [id], onDelete: SetNull)
+  secondaryResultId String?
+  secondaryResult   DrawResult? @relation("TicketItemSecondaryResult", fields: [secondaryResultId], references: [id], onDelete: SetNull)
+
+  evaluatedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([ticketId])
+  @@index([drawId, drawDate, status])
+  @@index([secondaryDrawId, drawDate, status])
+  @@index([bancaId, drawId, drawDate, betType, normalizedKey])
+  @@index([resultId])
+  @@index([secondaryResultId])
+  @@index([updatedAt])
+  @@map("ticket_items")
+}
+
+// =============================================================================
+// 6. CLIENTES Y FIADO (CUENTAS POR COBRAR)
+// =============================================================================
+
+model Customer {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// Sucursal habitual opcional; null = cliente compartido en toda la organización.
+  bancaId String?
+  banca   Banca?  @relation(fields: [bancaId], references: [id], onDelete: SetNull)
+
+  name            String
+  phone           String?
+  /// Teléfono normalizado E.164 RD (ej. "+18095551234") para deduplicación al importar de expo-contacts.
+  phoneNormalized String?
+  /// Identificador nativo de expo-contacts para evitar duplicados al re-importar.
+  contactId       String?
+  source          CustomerSource @default(MANUAL)
+
+  /// Límite máximo de fiado permitido; null = sin límite.
+  creditLimit    Decimal? @db.Decimal(12, 2)
+  /// Saldo por cobrar vigente (>= 0 cuando el cliente debe a la banca).
+  currentBalance Decimal  @default(0) @db.Decimal(12, 2)
+
+  /// Idempotencia para creación offline-first desde la app móvil.
+  clientLocalId String?
+  notes         String?
+  isActive      Boolean @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  deletedBy String?
+
+  tickets  Ticket[]
+  payments CustomerPayment[]
+
+  @@unique([organizationId, clientLocalId])
+  @@index([organizationId, phoneNormalized])
+  @@index([organizationId, isActive])
+  @@index([organizationId, currentBalance])
+  @@index([bancaId])
+  @@index([updatedAt])
+  @@map("customers")
+}
+
+/// Abonos parciales o liquidación total de deuda fiada (cuentas por cobrar).
+model CustomerPayment {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  bancaId String
+  banca   Banca  @relation(fields: [bancaId], references: [id])
+
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+
+  /// Opcional: abono imputado a un ticket fiado concreto; null = abono al saldo general del cliente.
+  ticketId String?
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  amount        Decimal               @db.Decimal(12, 2)
+  method        CustomerPaymentMethod @default(CASH)
+  balanceBefore Decimal               @db.Decimal(12, 2)
+  balanceAfter  Decimal               @db.Decimal(12, 2)
+
+  receivedByUserId String
+  receivedByUser   User   @relation("CustomerPaymentReceiver", fields: [receivedByUserId], references: [id])
+
+  /// Idempotencia para registro de abonos offline-first.
+  clientLocalId   String?
+  reference       String?
+  notes           String?
+  receiptSharedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, clientLocalId])
+  @@index([organizationId, createdAt])
+  @@index([bancaId, createdAt])
+  @@index([customerId, createdAt])
+  @@index([ticketId])
+  @@index([receivedByUserId])
+  @@index([updatedAt])
+  @@map("customer_payments")
+}
